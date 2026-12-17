@@ -29,6 +29,14 @@ const userSchema = new mongoose.Schema(
       required: true,
       select: false,       // never returned in queries by default
     },
+    passwordResetTokenHash: {
+      type: String,
+      select: false,
+    },
+    passwordResetExpiresAt: {
+      type: Date,
+      select: false,
+    },
     status: {
       type: String,
       enum: ["active", "inactive"],
@@ -65,5 +73,7 @@ const userSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+userSchema.index({ passwordResetTokenHash: 1 }, { sparse: true });
 
 export default mongoose.model("User", userSchema);

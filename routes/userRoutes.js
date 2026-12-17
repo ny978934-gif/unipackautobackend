@@ -5,12 +5,21 @@ import Inquiry from "../models/Inquiry.js";
 import QuoteRequest from "../models/QuoteRequest.js";
 import {
   createUserToken,
+  hashPassword,
   hashLegacyPassword,
   isAdminManagedUser,
   requireUser,
   requirePortalUser,
   verifyPassword,
 } from "../middleware/userAuth.js";
+import { rateLimitPasswordReset } from "../middleware/passwordResetRateLimit.js";
+import {
+  buildPasswordResetUrl,
+  createPasswordResetToken,
+  hashPasswordResetToken,
+  sendPasswordResetEmail,
+} from "../services/passwordReset.js";
+import { describeEmailFailure } from "../services/quoteNotification.js";
 import {
   buildQuotationPdf,
   getQuotationTotals,
@@ -27,6 +36,7 @@ const INQUIRY_STATUSES = ["new", "contacted", "closed"];
 // ── Validation helpers ────────────────────────────────────────────────────────
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const INVALID_RESET_LINK_MESSAGE = "Reset link has expired. Please request a new one.";
 
 const rateLimitLogin = (req, res, next) => {
   const now = Date.now();
@@ -208,6 +218,90 @@ router.post("/portal-login", rateLimitLogin, async (req, res) => {
   } catch (error) {
     console.error("User portal login error:", error);
     return res.status(500).json({ message: "Login failed. Please try again." });
+  }
+});
+
+router.post("/forgot-password", rateLimitPasswordReset, async (req, res) => {
+  const email = String(req.body?.email || "").trim().toLowerCase();
+  if (!EMAIL_RE.test(email) || email.length > 254) {
+    return res.status(400).json({ message: "Enter a valid email address." });
+  }
+
+  try {
+    const user = await User.findOne({ email, status: "active", deletedAt: null })
+      .select("+passwordHash");
+    if (user) {
+      const reset = createPasswordResetToken();
+      const accountType = isAdminManagedUser(user) ? "portal" : "customer";
+      await User.updateOne(
+        { _id: user._id },
+        {
+          $set: {
+            passwordResetTokenHash: reset.tokenHash,
+            passwordResetExpiresAt: reset.expiresAt,
+          },
+        }
+      );
+      try {
+        await sendPasswordResetEmail(
+          email,
+          buildPasswordResetUrl(accountType, reset.token),
+          "customer"
+        );
+      } catch (error) {
+        await User.updateOne(
+          { _id: user._id, passwordResetTokenHash: reset.tokenHash },
+          { $unset: { passwordResetTokenHash: 1, passwordResetExpiresAt: 1 } }
+        );
+        console.error("Customer password reset email delivery failed:", describeEmailFailure(error));
+      }
+    }
+    return res.status(202).json({
+      message: "If an account with that email exists, you will receive a reset link shortly.",
+    });
+  } catch (error) {
+    console.error("Customer password reset request failed:", error);
+    return res.status(500).json({ message: "Could not request a password reset. Please try again." });
+  }
+});
+
+router.post("/reset-password", rateLimitPasswordReset, async (req, res) => {
+  const token = typeof req.body?.token === "string" ? req.body.token : "";
+  const password = typeof req.body?.newPassword === "string" ? req.body.newPassword : "";
+  const confirmation = typeof req.body?.confirmPassword === "string" ? req.body.confirmPassword : "";
+  if (
+    password.length < 12 ||
+    Buffer.byteLength(password, "utf8") > 72
+  ) {
+    return res.status(400).json({ message: "Password must be at least 12 characters and no more than 72 bytes." });
+  }
+  if (password !== confirmation) {
+    return res.status(400).json({ message: "Passwords do not match." });
+  }
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
+    return res.status(400).json({ message: INVALID_RESET_LINK_MESSAGE });
+  }
+
+  try {
+    const user = await User.findOneAndUpdate(
+      {
+        passwordResetTokenHash: hashPasswordResetToken(token),
+        passwordResetExpiresAt: { $gt: new Date() },
+        status: "active",
+        deletedAt: null,
+      },
+      {
+        $set: { passwordHash: await hashPassword(password) },
+        $inc: { authVersion: 1 },
+        $unset: { passwordResetTokenHash: 1, passwordResetExpiresAt: 1 },
+      },
+      { new: true }
+    );
+    if (!user) return res.status(400).json({ message: INVALID_RESET_LINK_MESSAGE });
+    return res.json({ message: "Password reset successfully." });
+  } catch (error) {
+    console.error("Customer password reset failed:", error);
+    return res.status(500).json({ message: "Could not reset the password. Please try again." });
   }
 });
 

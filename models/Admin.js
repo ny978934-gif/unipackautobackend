@@ -14,6 +14,14 @@ const adminSchema = new mongoose.Schema(
       required: true,
       select: false,
     },
+    passwordResetTokenHash: {
+      type: String,
+      select: false,
+    },
+    passwordResetExpiresAt: {
+      type: Date,
+      select: false,
+    },
     bootstrapAccount: {
       type: String,
       select: false,
@@ -22,6 +30,7 @@ const adminSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+adminSchema.index({ passwordResetTokenHash: 1 }, { sparse: true });
 adminSchema.index(
   { bootstrapAccount: 1 },
   { unique: true, partialFilterExpression: { bootstrapAccount: "initial" } }

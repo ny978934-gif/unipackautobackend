@@ -7,11 +7,21 @@ import {
   requireAdmin,
   verifyPassword,
 } from "../middleware/adminAuth.js";
+import { rateLimitPasswordReset } from "../middleware/passwordResetRateLimit.js";
+import {
+  buildPasswordResetUrl,
+  createPasswordResetToken,
+  hashPasswordResetToken,
+  sendPasswordResetEmail,
+} from "../services/passwordReset.js";
+import { describeEmailFailure } from "../services/quoteNotification.js";
 
 const router = express.Router();
 const failedAttempts = new Map();
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const MAX_LOGIN_ATTEMPTS = 10;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const INVALID_RESET_LINK_MESSAGE = "Reset link has expired. Please request a new one.";
 const DUMMY_PASSWORD_HASH = `scrypt$AAAAAAAAAAAAAAAAAAAAAA$${"A".repeat(86)}`;
 
 const rateLimitLogin = (req, res, next) => {
@@ -131,6 +141,80 @@ router.post("/login", rateLimitLogin, async (req, res, next) => {
       token: createAdminToken(admin.id),
       admin: { id: admin.id, email: admin.email },
     });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post("/forgot-password", rateLimitPasswordReset, async (req, res, next) => {
+  const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+  if (!EMAIL_RE.test(email) || email.length > 254) {
+    return res.status(400).json({ message: "Enter a valid email address." });
+  }
+
+  try {
+    const admin = await Admin.findOne({ email });
+    if (admin) {
+      const reset = createPasswordResetToken();
+      await Admin.updateOne(
+        { _id: admin._id },
+        {
+          $set: {
+            passwordResetTokenHash: reset.tokenHash,
+            passwordResetExpiresAt: reset.expiresAt,
+          },
+        }
+      );
+      try {
+        await sendPasswordResetEmail(
+          email,
+          buildPasswordResetUrl("admin", reset.token),
+          "admin"
+        );
+      } catch (error) {
+        await Admin.updateOne(
+          { _id: admin._id, passwordResetTokenHash: reset.tokenHash },
+          { $unset: { passwordResetTokenHash: 1, passwordResetExpiresAt: 1 } }
+        );
+        console.error("Admin password reset email delivery failed:", describeEmailFailure(error));
+      }
+    }
+    return res.status(202).json({
+      message: "If an account with that email exists, you will receive a reset link shortly.",
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post("/reset-password", rateLimitPasswordReset, async (req, res, next) => {
+  const token = typeof req.body?.token === "string" ? req.body.token : "";
+  const password = typeof req.body?.newPassword === "string" ? req.body.newPassword : "";
+  const confirmation = typeof req.body?.confirmPassword === "string" ? req.body.confirmPassword : "";
+  if (password.length < 12 || Buffer.byteLength(password, "utf8") > 1024) {
+    return res.status(400).json({ message: "Password must be at least 12 characters and no more than 1024 bytes." });
+  }
+  if (password !== confirmation) {
+    return res.status(400).json({ message: "Passwords do not match." });
+  }
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
+    return res.status(400).json({ message: INVALID_RESET_LINK_MESSAGE });
+  }
+
+  try {
+    const admin = await Admin.findOneAndUpdate(
+      {
+        passwordResetTokenHash: hashPasswordResetToken(token),
+        passwordResetExpiresAt: { $gt: new Date() },
+      },
+      {
+        $set: { passwordHash: await hashPassword(password) },
+        $unset: { passwordResetTokenHash: 1, passwordResetExpiresAt: 1 },
+      },
+      { new: true }
+    );
+    if (!admin) return res.status(400).json({ message: INVALID_RESET_LINK_MESSAGE });
+    return res.json({ message: "Password reset successfully." });
   } catch (error) {
     return next(error);
   }
