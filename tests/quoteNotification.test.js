@@ -136,7 +136,7 @@ test("can deliver the generated quotation PDF attachment to each selected recipi
   }
 });
 
-test("sends finalized quotations and their PDF only to the configured owner", async () => {
+test("sends the quotation page and PDF to the customer without their original message or attachment", async () => {
   const sentMessages = [];
   const originalCreateTransport = nodemailer.createTransport;
   const originalEnvironment = Object.fromEntries(
@@ -161,18 +161,24 @@ test("sends finalized quotations and their PDF only to the configured owner", as
 
   try {
     const pdf = Buffer.from("%PDF-1.4 test quotation");
-    const result = await sendFinalQuotation(
-      {
-        id: "request-123",
-        quoteType: "sparePart",
-        company: "Example Packaging",
-        contactName: "A. Customer",
-        email: "customer@example.com",
-        phone: "+91 98765 43210",
-        city: "Bhiwadi",
-        state: "Rajasthan",
-        parts: [],
+    const quote = {
+      id: "request-123",
+      quoteType: "sparePart",
+      company: "Example Packaging",
+      contactName: "A. Customer",
+      email: "customer@example.com",
+      phone: "+91 98765 43210",
+      city: "Bhiwadi",
+      state: "Rajasthan",
+      message: "Please confirm compatibility with model UPA-100.",
+      attachment: {
+        name: "customer-drawing.pdf",
+        url: "https://files.example.com/customer-drawing.pdf",
       },
+      parts: [],
+    };
+    const result = await sendFinalQuotation(
+      quote,
       calculateQuotationTotals([{ name: "Roller", quantity: 1, unitPrice: 100 }]),
       {
         quotationNumber: "UPK/Spare/Quote/Nov-26/request-123",
@@ -181,10 +187,23 @@ test("sends finalized quotations and their PDF only to the configured owner", as
       }
     );
 
-    assert.equal(sentMessages.length, 1);
-    assert.equal(sentMessages[0].to, "owner@unipackauto.in");
-    assert.equal(sentMessages[0].attachments[0].content, pdf);
-    assert.deepEqual(result.accepted, ["owner@unipackauto.in"]);
+    assert.equal(sentMessages.length, 2);
+    const ownerMessage = sentMessages.find((message) => message.to === "owner@unipackauto.in");
+    const customerMessage = sentMessages.find((message) => message.to === "customer@example.com");
+    assert.ok(ownerMessage);
+    assert.ok(customerMessage);
+    assert.match(ownerMessage.text, /Please confirm compatibility with model UPA-100\./);
+    assert.match(ownerMessage.text, /https:\/\/files\.example\.com\/customer-drawing\.pdf/);
+    assert.match(customerMessage.html, /Spare Part Quotation/);
+    assert.doesNotMatch(customerMessage.text, /Please confirm compatibility with model UPA-100/);
+    assert.doesNotMatch(customerMessage.html, /Please confirm compatibility with model UPA-100/);
+    assert.doesNotMatch(customerMessage.text, /customer-drawing\.pdf|https:\/\/files\.example\.com/);
+    assert.doesNotMatch(customerMessage.html, /customer-drawing\.pdf|https:\/\/files\.example\.com/);
+    for (const message of [ownerMessage, customerMessage]) {
+      assert.equal(message.attachments.length, 1);
+      assert.equal(message.attachments[0].content, pdf);
+    }
+    assert.deepEqual(result.accepted, ["owner@unipackauto.in", "customer@example.com"]);
   } finally {
     nodemailer.createTransport = originalCreateTransport;
     for (const [key, value] of Object.entries(originalEnvironment)) {

@@ -690,20 +690,60 @@ export async function sendFinalQuotation(quote, totals, { quotationNumber, issue
   if (!Buffer.isBuffer(quotationPdf)) {
     throw new Error("A generated quotation PDF is required to send the finalized quotation.");
   }
+  const customerEmail = String(quote.email || "").trim();
+  if (!EMAIL_RE.test(customerEmail)) {
+    throw Object.assign(new Error("A valid customer email address is required for the quotation."), {
+      status: 400,
+    });
+  }
   const { config, transporter } = makeTransporter();
-  const email = buildSparePartsQuotationEmail(quote, totals, quotationNumber, issuedAt, quotationPdf);
-  const delivery = await deliverEmailToRecipients(transporter, {
-    from: `"UnipackAuto Enquiries" <${config.from}>`,
-    replyTo: quote.email,
-    subject: email.subject,
-    text: email.text,
-    html: email.html,
-    attachments: email.attachments,
-  }, [config.to]);
+  const createMessage = (emailQuote) => {
+    const email = buildSparePartsQuotationEmail(emailQuote, totals, quotationNumber, issuedAt, quotationPdf);
+    return {
+      from: `"UnipackAuto Enquiries" <${config.from}>`,
+      replyTo: quote.email,
+      subject: email.subject,
+      text: email.text,
+      html: email.html,
+      attachments: email.attachments,
+    };
+  };
+  const customerQuote = { ...quote, message: "", attachment: null };
+  const ownerEmail = String(config.to).trim();
+  const deliveries = ownerEmail.toLowerCase() === customerEmail.toLowerCase()
+    ? [{ recipient: customerEmail, message: createMessage(customerQuote) }]
+    : [
+      { recipient: ownerEmail, message: createMessage(quote) },
+      { recipient: customerEmail, message: createMessage(customerQuote) },
+    ];
+  const results = await Promise.allSettled(deliveries.map(({ recipient, message }) =>
+    deliverEmailToRecipients(transporter, message, [recipient])
+  ));
+  const deliveryFailures = results.flatMap((result, index) =>
+    result.status === "rejected"
+      ? [{ recipient: deliveries[index].recipient, error: result.reason }]
+      : []
+  );
+  if (deliveryFailures.length) {
+    throw Object.assign(
+      new Error("The quotation email could not be delivered to every recipient."),
+      {
+        code: "RECIPIENT_DELIVERY_FAILED",
+        deliveryFailures,
+        deliverySuccesses: results.flatMap((result, index) =>
+          result.status === "fulfilled" ? [deliveries[index].recipient] : []
+        ),
+      }
+    );
+  }
+  const deliveryResults = results.map((result) => result.value);
   return {
-    ...delivery,
+    messageId: deliveryResults[0]?.messageId,
+    response: deliveryResults[0]?.response,
+    accepted: deliveryResults.flatMap((delivery) => delivery.accepted),
+    deliveries: deliveryResults.flatMap((delivery) => delivery.deliveries),
     totals,
-    quotationNumber: email.quotationNumber,
+    quotationNumber,
   };
 }
 
