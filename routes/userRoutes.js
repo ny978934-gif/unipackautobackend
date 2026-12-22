@@ -423,7 +423,7 @@ router.patch("/me/quotes/:id/quotation", requirePortalUser, async (req, res) => 
       );
     if (wasFinalized && quote.notificationStatus === "sent" && discountsAreUnchanged) {
       return res.json({
-        message: "This quotation has already been emailed with these item discounts.",
+        message: "This quotation has already been emailed to the owner with these item discounts.",
         notificationSent: true,
         alreadySent: true,
         request: quote,
@@ -442,11 +442,11 @@ router.patch("/me/quotes/:id/quotation", requirePortalUser, async (req, res) => 
     return res.json({
       message: delivery.notificationSent
         ? wasFinalized
-          ? "Item discounts saved and revised quotation emailed to the owner and customer."
-          : "Quotation finalized and emailed to the owner and customer."
+          ? "Item discounts saved and revised quotation emailed to the owner."
+          : "Quotation finalized and emailed to the owner."
         : wasFinalized
-          ? "Item discounts saved, but the revised quotation email could not be delivered to both recipients."
-          : "Quotation finalized, but the email could not be delivered to both recipients.",
+          ? "Item discounts saved, but the revised quotation email could not be delivered to the owner."
+          : "Quotation finalized, but the email could not be delivered to the owner.",
       notificationSent: delivery.notificationSent,
       notificationError: delivery.notificationError || "",
       request: delivery.request,

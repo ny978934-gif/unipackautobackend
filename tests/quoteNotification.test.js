@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import nodemailer from "nodemailer";
 import test from "node:test";
 import {
   buildSparePartsQuotationEmail,
@@ -10,6 +11,7 @@ import {
   describeEmailFailure,
   formatINR,
   getEmailConfiguration,
+  sendFinalQuotation,
   sendQuoteRequestNotification,
 } from "../services/quoteNotification.js";
 import { buildQuotationPdf } from "../services/quotePdf.js";
@@ -97,7 +99,7 @@ test("sends identical quotation content separately to the owner and customer", a
   assert.equal(result.deliveries.length, 2);
 });
 
-test("sends the generated quotation PDF attachment to both owner and customer", async () => {
+test("can deliver the generated quotation PDF attachment to each selected recipient", async () => {
   const sentMessages = [];
   const transporter = {
     async sendMail(message) {
@@ -131,6 +133,64 @@ test("sends the generated quotation PDF attachment to both owner and customer", 
     assert.equal(sentMessage.attachments[0].filename, "UPK-Spare-Quote-Nov-26-request-123.pdf");
     assert.equal(sentMessage.attachments[0].contentType, "application/pdf");
     assert.equal(sentMessage.attachments[0].content, pdf);
+  }
+});
+
+test("sends finalized quotations and their PDF only to the configured owner", async () => {
+  const sentMessages = [];
+  const originalCreateTransport = nodemailer.createTransport;
+  const originalEnvironment = Object.fromEntries(
+    ["SMTP_HOST", "SMTP_USER", "SMTP_PASS", "EMAIL_FROM", "GMAIL_USER", "GMAIL_APP_PASSWORD", "ADMIN_EMAIL"]
+      .map((key) => [key, process.env[key]])
+  );
+  nodemailer.createTransport = () => ({
+    async sendMail(message) {
+      sentMessages.push(message);
+      return { accepted: [message.to], messageId: "owner-delivery" };
+    },
+  });
+  Object.assign(process.env, {
+    SMTP_HOST: "smtp.example.com",
+    SMTP_USER: "owner@unipackauto.in",
+    SMTP_PASS: "test-password",
+    EMAIL_FROM: "quotes@unipackauto.in",
+  });
+  delete process.env.GMAIL_USER;
+  delete process.env.GMAIL_APP_PASSWORD;
+  delete process.env.ADMIN_EMAIL;
+
+  try {
+    const pdf = Buffer.from("%PDF-1.4 test quotation");
+    const result = await sendFinalQuotation(
+      {
+        id: "request-123",
+        quoteType: "sparePart",
+        company: "Example Packaging",
+        contactName: "A. Customer",
+        email: "customer@example.com",
+        phone: "+91 98765 43210",
+        city: "Bhiwadi",
+        state: "Rajasthan",
+        parts: [],
+      },
+      calculateQuotationTotals([{ name: "Roller", quantity: 1, unitPrice: 100 }]),
+      {
+        quotationNumber: "UPK/Spare/Quote/Nov-26/request-123",
+        issuedAt: new Date("2026-11-03T00:00:00.000Z"),
+        quotationPdf: pdf,
+      }
+    );
+
+    assert.equal(sentMessages.length, 1);
+    assert.equal(sentMessages[0].to, "owner@unipackauto.in");
+    assert.equal(sentMessages[0].attachments[0].content, pdf);
+    assert.deepEqual(result.accepted, ["owner@unipackauto.in"]);
+  } finally {
+    nodemailer.createTransport = originalCreateTransport;
+    for (const [key, value] of Object.entries(originalEnvironment)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 });
 

@@ -690,12 +690,6 @@ export async function sendFinalQuotation(quote, totals, { quotationNumber, issue
   if (!Buffer.isBuffer(quotationPdf)) {
     throw new Error("A generated quotation PDF is required to send the finalized quotation.");
   }
-  const customerEmail = String(quote.email || "").trim();
-  if (!EMAIL_RE.test(customerEmail)) {
-    throw Object.assign(new Error("A valid customer email address is required for the quotation."), {
-      status: 400,
-    });
-  }
   const { config, transporter } = makeTransporter();
   const email = buildSparePartsQuotationEmail(quote, totals, quotationNumber, issuedAt, quotationPdf);
   const delivery = await deliverEmailToRecipients(transporter, {
@@ -705,7 +699,7 @@ export async function sendFinalQuotation(quote, totals, { quotationNumber, issue
     text: email.text,
     html: email.html,
     attachments: email.attachments,
-  }, [config.to, customerEmail]);
+  }, [config.to]);
   return {
     ...delivery,
     totals,
